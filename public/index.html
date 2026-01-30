@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Adaptive Chess AI</title>
+    <link rel="stylesheet" href="https://unpkg.com/@chrisoakman/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.css">
+    <script src="https://code.jquery.com/jquery-3.5.1.min.js"></script>
+    <script src="https://unpkg.com/@chrisoakman/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; display: flex; flex-direction: column; align-items: center; background: #222; color: #eee; }
+        #board { width: 400px; margin: 20px; }
+        .info-panel { text-align: center; margin-top: 10px; background: #333; padding: 15px; border-radius: 8px; width: 400px; }
+        #skill-level { color: #4CAF50; font-weight: bold; font-size: 1.2em; }
+
+        /* Buttons */
+        .btn-group { margin-top: 15px; display: none; /* Hidden by default */ }
+        button { padding: 10px 20px; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; margin: 0 5px; }
+        .btn-reset { background-color: #4CAF50; color: white; }
+        .btn-export { background-color: #2196F3; color: white; }
+        button:hover { opacity: 0.9; }
+
+        /* Game Over Status */
+        #status { font-size: 1.1em; margin-bottom: 10px; }
+        .game-over-text { color: #ff5252; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <h1>Adaptive Stockfish</h1>
+    <div id="board"></div>
+
+    <div class="info-panel">
+        <div id="status">Your Turn (White)</div>
+        <p>Bot ELO Rating: <span id="bot-elo">0</span></p>
+        <p>Bot Move Time: <span id="bot-move-time">100</span>ms</p>
+        <p>Bot Search Depth: <span id="bot-search-depth">5</span> moves</p>
+
+        <div id="game-controls" class="btn-group">
+            <button class="btn-reset" onclick="playAgain()">Play Again</button>
+            <button class="btn-export" onclick="exportGame()">Export PGN</button>
+        </div>
+    </div>
+
+<script>
+
+    // Fixes the issue of socket.io paths when switching from nginx server to local host.
+    const isProduction = window.location.pathname.startsWith('/chess');
+    const socketOptions = {
+        path: isProduction ? '/chess/socket.io' : '/socket.io',
+        transports: ['websocket', 'polling'] // Optional: Force stable transports
+    };
+    const socket = io(socketOptions);
+    const game = new Chess();
+    let board = null;
+    let prevFen = game.fen();
+    let isGameOver = false;
+
+    // --- 1. LOCAL STORAGE HELPERS ---
+    // Simpler and more reliable than cookies for this use case
+    function saveSkill(level) {
+        localStorage.setItem("chessBotSkill", level);
+    }
+
+    function saveTime(moveTime) {
+        localStorage.setItem("chessBotMoveTime", moveTime);
+    }
+
+    function saveDepth(moveDepth) {
+        localStorage.setItem("chessBotSearchDepth", moveDepth);
+    }
+
+    function loadSkill() {
+        return localStorage.getItem("chessBotSkill");
+    }
+
+    function loadTime() {
+        return localStorage.getItem("chessBotMoveTime");
+    }
+
+    function loadDepth() {
+        return localStorage.getItem("chessBotSearchDepth");
+    }
+
+
+
+    // --- 2. INITIALIZATION ---
+
+    // When we connect to the server...
+    socket.on('connect', () => {
+        console.log("Connected to server.");
+
+        // Load saved skill value
+        const savedSkill = loadSkill();
+        if (savedSkill) {
+            console.log("Found saved skill:", savedSkill);
+
+            socket.emit('restoreSkill', savedSkill);
+        }
+
+        // Load saved time value
+        const savedTime = loadTime();
+        if (savedTime) {
+          console.log("Found saved time:", savedTime);
+
+          socket.emit('restoreTime', savedTime);
+        }
+
+        // Load saved time value
+        const savedDepth = loadDepth();
+        if (savedDepth) {
+          console.log("Found saved depth:", savedDepth);
+
+          socket.emit('restoreDepth', savedDepth);
+        }
+    });
+
+    // --- 3. SOCKET LISTENERS ---
+
+    socket.on('engineMove', (bestMove) => {
+        if (isGameOver) return;
+
+        const from = bestMove.substring(0, 2);
+        const to = bestMove.substring(2, 4);
+        const promotion = bestMove.length === 5 ? bestMove.substring(4, 5) : undefined;
+
+        game.move({ from, to, promotion });
+        board.position(game.fen());
+        prevFen = game.fen();
+
+        updateStatus("Your Turn");
+        checkGameOver();
+    });
+
+    // This listener handles BOTH adaptive changes AND restoration confirmation
+    socket.on('skillUpdate', (newSkill) => {
+
+        const skillSpan = document.getElementById('bot-elo');
+        skillSpan.innerText = newSkill;
+
+        // Visual Flair (Flash Gold)
+        skillSpan.style.color = '#FFD700';
+        setTimeout(() => skillSpan.style.color = '#4CAF50', 500);
+
+        // Save to LocalStorage for next time
+        saveSkill(newSkill);
+    });
+
+    socket.on('timeUpdate', (newTime) => {
+        const timeSpan = document.getElementById('bot-move-time');
+        timeSpan.innerText = newTime;
+
+        // Visual Flair (Flash Gold)
+        timeSpan.style.color = '#FFD700';
+        setTimeout(() => timeSpan.style.color = '#4CAF50', 500);
+
+        // Save to LocalStorage for next time
+        saveTime(newTime);
+
+    });
+
+    socket.on('depthUpdate', (newDepth) => {
+        const depthSpan = document.getElementById('bot-search-depth');
+        depthSpan.innerText = newDepth;
+
+        // Visual Flair (Flash Gold)
+        depthSpan.style.color = '#FFD700';
+        setTimeout(() => depthSpan.style.color = '#4CAF50', 500);
+
+        // Save to LocalStorage for next time
+        saveDepth(newDepth);
+
+    });
+
+    // --- 4. BOARD LOGIC ---
+    function onDragStart(source, piece) {
+        if (isGameOver || game.game_over()) return false;
+        if (piece.search(/^b/) !== -1) return false;
+    }
+
+    function onDrop(source, target) {
+        const move = game.move({
+            from: source,
+            to: target,
+            promotion: 'q'
+        });
+
+        if (move === null) return 'snapback';
+
+        updateStatus("Opponent is thinking...");
+        socket.emit('playerMove', {
+            fen: game.fen(),
+            move: move.san,
+            prevFen: prevFen
+        });
+        prevFen = game.fen();
+        checkGameOver();
+    }
+
+    function onSnapEnd() {
+        board.position(game.fen());
+    }
+
+    const config = {
+        draggable: true,
+        position: 'start',
+        onDragStart: onDragStart,
+        onDrop: onDrop,
+        onSnapEnd: onSnapEnd,
+        pieceTheme: function (piece) {
+          return './icons/' + piece + '.png';
+        }
+    };
+    board = Chessboard('board', config);
+
+    // --- 5. GAME CONTROLS ---
+
+    function checkGameOver() {
+        if (game.game_over()) {
+            isGameOver = true;
+            let reason = '';
+            if (game.in_checkmate()) reason = 'Checkmate!';
+            else if (game.in_draw()) reason = 'Draw!';
+            else if (game.in_stalemate()) reason = 'Stalemate!';
+            else if (game.in_threefold_repetition()) reason = 'Repetition!';
+            else reason = 'Game Over';
+
+            document.getElementById('status').innerHTML = `<span class="game-over-text">${reason}</span>`;
+            document.getElementById('game-controls').style.display = 'block';
+        }
+    }
+
+    function playAgain() {
+        game.reset();
+        board.start();
+        isGameOver = false;
+        prevFen = game.fen();
+        document.getElementById('game-controls').style.display = 'none';
+        updateStatus("New Game Started. Your Turn.");
+    }
+
+    function exportGame() {
+        const pgn = game.pgn();
+        navigator.clipboard.writeText(pgn).then(() => {
+            alert("Game PGN copied to clipboard!");
+        }, () => {
+            console.log(pgn);
+            alert("Failed to copy. PGN logged to console.");
+        });
+    }
+
+    function updateStatus(text) {
+        if (!isGameOver) {
+            document.getElementById('status').innerText = text;
+        }
+    }
+</script>
+</body>
+</html>
